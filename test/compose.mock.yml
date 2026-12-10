@@ -1,0 +1,7 @@
+services:
+  mock:
+    image: ${BOTTELE_IMAGE:-bottele-local}
+    command: [node, dist/test/mock.js, --serve]
+  app:
+    depends_on:
+      mock: { condition: service_started }

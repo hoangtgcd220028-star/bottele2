@@ -1,0 +1,287 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  REFUND_PENDING
+  REFUNDED
+}
+
+enum FulfillmentStatus {
+  PENDING
+  QUEUED
+  WAITING_SUPPLIER_FUNDS
+  WAITING_STOCK
+  PROCESSING
+  WAITING_FULFILLMENT
+  MANUAL_REVIEW
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum PriceMode {
+  FIXED
+  MARKUP
+  PERCENT
+}
+
+model User {
+  id        BigInt          @id
+  name      String
+  locked    Boolean         @default(false)
+  createdAt DateTime        @default(now())
+  wallet    Wallet?
+  orders    Order[]
+  intents   PaymentIntent[]
+
+  @@map("users")
+}
+
+model Wallet {
+  userId  BigInt         @id
+  user    User           @relation(fields: [userId], references: [id])
+  balance BigInt         @default(0)
+  ledger  WalletLedger[]
+
+  @@map("wallets")
+}
+
+model WalletLedger {
+  id           BigInt   @id @default(autoincrement())
+  userId       BigInt
+  wallet       Wallet   @relation(fields: [userId], references: [userId])
+  delta        BigInt
+  balanceAfter BigInt
+  reference    String   @unique
+  reason       String
+  createdAt    DateTime @default(now())
+
+  @@index([userId, id])
+  @@map("wallet_ledger")
+}
+
+model Supplier {
+  id       String            @id
+  products SupplierProduct[]
+  syncedAt DateTime?
+
+  @@map("suppliers")
+}
+
+model SupplierProduct {
+  id           Int      @id @default(autoincrement())
+  supplierId   String
+  supplier     Supplier @relation(fields: [supplierId], references: [id])
+  externalId   String
+  name         String
+  description  String
+  cost         Decimal  @db.Decimal(24, 8)
+  currency     String
+  stock        Int?
+  kind         String
+  requirements Json
+  active       Boolean  @default(true)
+  syncedAt     DateTime
+  product      Product?
+
+  @@unique([supplierId, externalId])
+  @@map("supplier_products")
+}
+
+model Category {
+  id       Int       @id @default(autoincrement())
+  name     String    @unique
+  products Product[]
+
+  @@map("categories")
+}
+
+model Product {
+  id                Int             @id @default(autoincrement())
+  supplierProductId Int             @unique
+  supplierProduct   SupplierProduct @relation(fields: [supplierProductId], references: [id])
+  name              String
+  description       String
+  categoryId        Int?
+  category          Category?       @relation(fields: [categoryId], references: [id])
+  visible           Boolean         @default(false)
+  paused            Boolean         @default(false)
+  position          Int             @default(0)
+  minQty            Int             @default(1)
+  maxQty            Int             @default(10)
+  priceMode         PriceMode       @default(FIXED)
+  priceValue        BigInt          @default(0)
+  items             OrderItem[]
+
+  @@index([visible, position, id])
+  @@map("products")
+}
+
+model OrderCodeReservation {
+  code String @id
+  @@map("order_code_reservations")
+}
+
+model Order {
+  publicCode String @unique @default(dbgenerated("next_store_order_code()"))
+  requestFingerprint String
+  id                 String               @id @default(uuid())
+  userId             BigInt
+  user               User                 @relation(fields: [userId], references: [id])
+  channel            String
+  currency           String
+  amount             BigInt
+  valuedVnd          BigInt
+  paymentStatus      PaymentStatus        @default(UNPAID)
+  status             FulfillmentStatus    @default(PENDING)
+  createdAt          DateTime             @default(now())
+  paidAt             DateTime?
+  dueAt              DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  expiresAt          DateTime
+  cost               Decimal?             @db.Decimal(24, 8)
+  costCurrency       String?
+  items              OrderItem[]
+  history            OrderStatusHistory[]
+  intents            PaymentIntent[]
+  purchase           SupplierPurchase?
+  delivery           Delivery?
+
+  @@index([paymentStatus, status, dueAt])
+  @@index([userId, createdAt])
+  @@index([paymentStatus, status, expiresAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id         Int     @id @default(autoincrement())
+  orderId    String
+  order      Order   @relation(fields: [orderId], references: [id])
+  productId  Int
+  product    Product @relation(fields: [productId], references: [id])
+  name       String
+  quantity   Int
+  unitAmount BigInt
+  input      String?
+  months     Int?
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id            BigInt            @id @default(autoincrement())
+  orderId       String
+  order         Order             @relation(fields: [orderId], references: [id])
+  status        FulfillmentStatus
+  paymentStatus PaymentStatus
+  reason        String
+  createdAt     DateTime          @default(now())
+
+  @@index([orderId, id])
+  @@map("order_status_history")
+}
+
+model PaymentIntent {
+  requestId    String?              @unique
+  id           String               @id @default(uuid())
+  code         String               @unique
+  userId       BigInt
+  user         User                 @relation(fields: [userId], references: [id])
+  orderId      String?
+  order        Order?               @relation(fields: [orderId], references: [id])
+  amount       BigInt
+  expiresAt    DateTime
+  createdAt    DateTime             @default(now())
+  settledAt    DateTime?
+  transactions PaymentTransaction[]
+
+  @@index([userId, createdAt])
+  @@map("payment_intents")
+}
+
+model PaymentTransaction {
+  id         String         @id
+  intentId   String?
+  intent     PaymentIntent? @relation(fields: [intentId], references: [id])
+  amount     BigInt
+  outcome    String
+  reference  String
+  receivedAt DateTime       @default(now())
+
+  @@index([intentId])
+  @@map("payment_transactions")
+}
+
+model WebhookEvent {
+  id        String   @id
+  payload   String
+  createdAt DateTime @default(now())
+
+  @@map("webhook_events")
+}
+
+model SupplierPurchase {
+  orderId           String   @id
+  order             Order    @relation(fields: [orderId], references: [id])
+  key               String   @unique
+  payload           String?
+  supplierOrderCode String?  @unique
+  attempts          Int      @default(0)
+  createdAt         DateTime @default(now())
+
+  @@map("supplier_purchases")
+}
+
+model Delivery {
+  orderId     String    @id
+  order       Order     @relation(fields: [orderId], references: [id])
+  ciphertext  String?
+  expiresAt   DateTime
+  deliveredAt DateTime?
+
+  @@map("deliveries")
+}
+
+model Notification {
+  key    String    @id
+  chatId BigInt
+  body   String
+  dueAt  DateTime  @default(now())
+  sentAt DateTime?
+
+  @@index([sentAt, dueAt])
+  @@map("notifications")
+}
+
+model Setting {
+  key   String @id
+  value String
+
+  @@map("settings")
+}
+
+model AuditLog {
+  id        BigInt   @id @default(autoincrement())
+  actor     BigInt
+  action    String
+  target    String
+  reason    String
+  createdAt DateTime @default(now())
+
+  @@map("audit_logs")
+}
+
+model OutboxEvent {
+  key       String   @id
+  createdAt DateTime @default(now())
+
+  @@map("outbox_events")
+}
